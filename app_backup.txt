@@ -1,0 +1,252 @@
+
+import streamlit as st
+from datetime import datetime
+
+from modules.detector import detect_pii
+from modules.masker import mask_pii
+from modules.pdf_scanner import scan_and_redact_pdf
+from assistant import render_assistant, build_scan_summary
+
+st.set_page_config(
+    page_title="PrivacyGuard AI",
+    page_icon="🛡️",
+    layout="wide"
+)
+
+if "scan_history" not in st.session_state:
+    st.session_state.scan_history = []
+
+if "latest_detections" not in st.session_state:
+    st.session_state.latest_detections = []
+
+if "latest_masked_text" not in st.session_state:
+    st.session_state.latest_masked_text = ""
+
+if "privacyguard_scan_summary" not in st.session_state:
+    st.session_state.privacyguard_scan_summary = None
+
+st.markdown("""
+<style>
+.stApp {
+    background-color: #f5f7fb;
+}
+.hero {
+    padding: 30px;
+    border-radius: 16px;
+    color: white;
+    background: linear-gradient(115deg,#102a43,#176b87);
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+def add_history(scan_type, summary):
+    st.session_state.scan_history.append({
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "type": scan_type,
+        "total": summary["total"],
+        "risk": summary["risk_level"],
+        "categories": summary["categories"]
+    })
+    st.session_state.privacyguard_scan_summary = summary
+
+
+with st.sidebar:
+    st.title("🛡️ PrivacyGuard AI")
+
+    page = st.radio(
+        "Navigation",
+        [
+            "Dashboard",
+            "Text Scanner",
+            "PDF Scanner",
+            "AI Assistant",
+            "Scan History",
+            "About"
+        ]
+    )
+
+
+if page == "Dashboard":
+
+    st.markdown("""
+    <div class="hero">
+        <h1>PrivacyGuard AI</h1>
+        <p>Detect, analyze and protect personal information.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    summary = st.session_state.privacyguard_scan_summary or {
+        "total": 0,
+        "risk_score": 0,
+        "risk_level": "Unknown"
+    }
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric("Total Scans", len(st.session_state.scan_history))
+    c2.metric("Detected PII", summary["total"])
+    c3.metric("Risk Level", summary["risk_level"])
+
+    st.subheader("Application Features")
+
+    a, b, c = st.columns(3)
+
+    a.info("🔍 Text PII Scanner")
+    b.info("📄 PDF Scanner")
+    c.info("🤖 AI Assistant")
+
+
+elif page == "Text Scanner":
+
+    st.title("🔍 Text PII Scanner")
+
+    text_input = st.text_area(
+        "Enter your text",
+        height=220,
+        placeholder="Contact me at example@gmail.com"
+    )
+
+    if st.button("Scan and Protect", type="primary"):
+
+        if not text_input.strip():
+            st.warning("Please enter text.")
+
+        else:
+            try:
+                detections = detect_pii(text_input)
+
+                masked_text = mask_pii(
+                    text_input,
+                    detections
+                )
+
+                summary = build_scan_summary(detections)
+
+                st.session_state.latest_detections = detections
+                st.session_state.latest_masked_text = masked_text
+
+                add_history("Text", summary)
+
+                st.success("Scan completed!")
+
+            except Exception as error:
+                st.error(f"Scanning failed: {error}")
+
+    if st.session_state.latest_masked_text:
+
+        summary = st.session_state.privacyguard_scan_summary
+
+        a, b, c = st.columns(3)
+
+        a.metric("Total PII", summary["total"])
+        b.metric("Risk Score", f'{summary["risk_score"]}/100')
+        c.metric("Risk Level", summary["risk_level"])
+
+        st.subheader("Detected Categories")
+        st.json(summary["categories"])
+
+        st.subheader("Protected Text")
+
+        st.text_area(
+            "Masked Output",
+            value=st.session_state.latest_masked_text,
+            height=180
+        )
+
+        st.download_button(
+            "Download Protected Text",
+            data=st.session_state.latest_masked_text,
+            file_name="protected_text.txt",
+            mime="text/plain"
+        )
+
+
+elif page == "PDF Scanner":
+
+    st.title("📄 PDF Scanner")
+
+    uploaded_file = st.file_uploader(
+        "Upload PDF",
+        type=["pdf"]
+    )
+
+    if uploaded_file and st.button("Scan PDF", type="primary"):
+
+        try:
+            output, findings, summary, notes = scan_and_redact_pdf(
+                uploaded_file.getvalue()
+            )
+
+            add_history("PDF", summary)
+
+            st.success("PDF scanning completed!")
+
+            st.metric("Detected PII", summary["total"])
+            st.write("Risk:", summary["risk_level"])
+            st.json(summary["categories"])
+
+            if notes:
+                st.warning(
+                    "Some detected text could not be mapped for redaction. "
+                    "Please manually review the PDF."
+                )
+
+            st.download_button(
+                "Download Protected PDF",
+                data=output,
+                file_name="protected_document.pdf",
+                mime="application/pdf"
+            )
+
+        except Exception as error:
+            st.error(f"PDF error: {error}")
+
+
+elif page == "AI Assistant":
+
+    render_assistant()
+
+
+elif page == "Scan History":
+
+    st.title("📜 Scan History")
+
+    history = st.session_state.scan_history
+
+    if not history:
+        st.info("No scans available.")
+
+    else:
+        for i, scan in enumerate(reversed(history), 1):
+
+            with st.expander(f"Scan {i} - {scan['time']}"):
+
+                st.write("Type:", scan["type"])
+                st.write("Total PII:", scan["total"])
+                st.write("Risk:", scan["risk"])
+                st.json(scan["categories"])
+
+        if st.button("Clear History"):
+            st.session_state.scan_history = []
+            st.rerun()
+
+
+elif page == "About":
+
+    st.title("About PrivacyGuard AI")
+
+    st.write("""
+    PrivacyGuard AI protects Personally Identifiable Information.
+
+    Features:
+    - PII Detection
+    - Automatic Masking
+    - PDF Scanner
+    - Privacy Risk Analysis
+    - AI Assistant
+    - Scan History
+    - Voice Support
+    """)
+
+    st.caption("PrivacyGuard AI | Intelligent Privacy Protection")
